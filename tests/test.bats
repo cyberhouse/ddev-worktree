@@ -49,7 +49,7 @@ setup() {
 teardown() {
   set -eu -o pipefail
   export PATH="${ORIGINAL_PATH}"
-  for name in "${PROJNAME}" "${PROJNAME}-e2e-1"; do
+  for name in "${PROJNAME}" "${PROJNAME}-e2e-1" "${PROJNAME}-e2e-2"; do
     ddev delete -Oy "${name}" >/dev/null 2>&1 || true
   done
   # Persist TESTDIR if running inside GitHub Actions. Useful for uploading test result artifacts
@@ -79,8 +79,20 @@ fake_ddev() {
   export PATH="${TESTDIR}/bin:${PATH}"
 }
 
+# wt that only logs its arguments to WT_LOG, for check without Worktrunk
+fake_wt() {
+  mkdir -p "${TESTDIR}/bin"
+  printf '#!/bin/sh\necho "$*" >> "$WT_LOG"\n' > "${TESTDIR}/bin/wt"
+  chmod +x "${TESTDIR}/bin/wt"
+  export WT_LOG="${TESTDIR}/wt.log"
+  touch "${WT_LOG}"
+  export PATH="${TESTDIR}/bin:${PATH}"
+}
+
 health_checks() {
   assert_file_exists .ddev/worktree/pre-start
+  assert_file_exists .ddev/worktree/check
+  assert_file_exists .ddev/config.worktree.yaml
   assert_file_not_exists .ddev/worktree/post-start
   assert_file_exists .ddev/worktree/pre-remove
   run grep -c '^# >>> ddev-worktree >>>$' "${WORKTRUNK_CONFIG_PATH}"
@@ -325,6 +337,161 @@ additional_hostnames: [\"${PROJNAME}\"]"
   assert_failure
   assert_output --partial "${PROJNAME}-proj-5 is taken"
   assert_file_not_exists .ddev/config.local.yaml
+}
+
+@test "check names a worktree without config.local.yaml and fails" {
+  set -eu -o pipefail
+  install_addon "${DIR}"
+  git worktree add -q ../a -b feature/PROJ-5-x
+
+  cd ../a
+  run sh .ddev/worktree/check
+  assert_failure
+  assert_output --partial "DDEV project of this worktree: ${PROJNAME}-proj-5"
+  assert_output --partial 'run ddev start again'
+  run grep '^name:' .ddev/config.local.yaml
+  assert_output "name: ${PROJNAME}-proj-5"
+
+  # named now: nothing to do, also as hook of the new name
+  run sh .ddev/worktree/check
+  assert_success
+  assert_output ''
+  DDEV_SITENAME="${PROJNAME}-proj-5" run sh .ddev/worktree/check
+  assert_success
+  assert_output ''
+}
+
+@test "check fails when pre-start can't name the worktree" {
+  set -eu -o pipefail
+  install_addon "${DIR}"
+  git worktree add -q ../a -b feature/PROJ-5-x
+  (cd ../a && sh .ddev/worktree/pre-start)
+  git worktree add -q ../b -b PROJ-5
+
+  cd ../b
+  run sh .ddev/worktree/check
+  assert_failure
+  assert_output --partial 'is taken'
+  assert_output --partial 'or rename its branch'
+  refute_output --partial 'run ddev start again'
+}
+
+@test "check stops a worktree whose config.local.yaml has no name of its own" {
+  set -eu -o pipefail
+  install_addon "${DIR}"
+  git worktree add -q ../a -b feature/PROJ-5-x
+  git worktree add -q ../b -b feature/PROJ-6-x
+  echo 'xdebug_enabled: true' > ../a/.ddev/config.local.yaml
+  printf 'name: own-name\nxdebug_enabled: true\n' > ../b/.ddev/config.local.yaml
+
+  cd ../a
+  DDEV_SITENAME="${PROJNAME}" run sh .ddev/worktree/check
+  assert_failure
+  assert_output --partial 'has no name: of its own'
+  run cat .ddev/config.local.yaml
+  assert_output 'xdebug_enabled: true'
+
+  # a name of the developer's own is fine
+  cd ../b
+  DDEV_SITENAME=own-name run sh .ddev/worktree/check
+  assert_success
+  assert_output ''
+}
+
+@test "check without a ddev process to stop says so" {
+  set -eu -o pipefail
+  install_addon "${DIR}"
+  git worktree add -q ../a -b feature/PROJ-5-x
+
+  # as hook, but the parents are bats, not ddev
+  cd ../a
+  DDEV_SITENAME="${PROJNAME}" run sh .ddev/worktree/check
+  assert_failure
+  assert_output --partial "it goes on as ${PROJNAME}"
+  refute_output --partial 'ddev start stopped'
+}
+
+@test "check leaves the main checkout alone, also from a subdirectory, hints at missing hooks" {
+  set -eu -o pipefail
+  install_addon "${DIR}"
+
+  # hooks installed by install_addon
+  fake_wt
+  run sh .ddev/worktree/check
+  assert_success
+  assert_output ''
+
+  sh .ddev/worktree/install-worktrunk --remove
+  run sh .ddev/worktree/check
+  assert_success
+  assert_output --partial 'once per developer: sh .ddev/worktree/install-worktrunk'
+
+  DDEV_WORKTREE_NO_HINT=1 run sh .ddev/worktree/check
+  assert_success
+  assert_output ''
+
+  # without Worktrunk: no hint
+  PATH=/usr/bin:/bin run sh .ddev/worktree/check
+  assert_success
+  assert_output ''
+
+  # DDEV project in a subdirectory of the repository: git prints the git dirs relative and absolute
+  mkdir app
+  mv .ddev app/
+  git add -A
+  git commit -qm subdir
+  cd app
+  run sh .ddev/worktree/check
+  assert_success
+  refute_output --partial 'run ddev start again'
+  assert_file_not_exists .ddev/config.local.yaml
+
+  # a worktree of it: pre-start can't name it, check warns but doesn't stop
+  git worktree add -q ../../sub -b feature/PROJ-7-x
+  cd ../../sub/app
+  run sh .ddev/worktree/check
+  assert_success
+  assert_output --partial 'name it in .ddev/config.local.yaml'
+}
+
+@test "check copies .worktreeinclude like the hooks" {
+  set -eu -o pipefail
+  echo '/.env' > .worktreeinclude
+  install_addon "${DIR}"
+  git worktree add -q ../a -b feature/PROJ-5-x
+
+  fake_wt
+  (cd ../a && sh .ddev/worktree/check || true)
+  run cat "${WT_LOG}"
+  assert_output 'step copy-ignored --require-include'
+}
+
+@test "ddev start of a worktree without the hooks stops, the next one runs under its own name" {
+  set -eu -o pipefail
+  install_addon "${DIR}"
+  git worktree add -q ../a -b feature/E2E-2-x
+  name="${PROJNAME}-e2e-2"
+  # the dangerous case: the main checkout unlisted, DDEV itself would not refuse
+  run ddev stop --unlist "${PROJNAME}"
+  assert_success
+  run bash -c "ddev list -j | jq -r '.raw[]?.name' 2>/dev/null | grep -x '${PROJNAME}' || true"
+  assert_output ''
+
+  cd ../a
+  run ddev start -y
+  assert_failure
+  assert_output --partial 'run ddev start again'
+  assert_output --partial 'ddev start stopped'
+  refute_output --partial 'already set'
+  run bash -c "docker ps --format '{{.Names}}' | grep -x 'ddev-${PROJNAME}-web' || true"
+  assert_output ''
+  run grep '^name:' .ddev/config.local.yaml
+  assert_output "name: ${name}"
+
+  run ddev start -y
+  assert_success
+  run bash -c "ddev describe -j '${name}' | jq -r .raw.status"
+  assert_output running
 }
 
 @test "pre-remove only acts on a name from pre-start" {

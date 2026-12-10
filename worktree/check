@@ -1,0 +1,91 @@
+#!/bin/sh
+#ddev-generated
+# DDEV pre-start on the host (config.worktree.yaml): a worktree created without the Worktrunk hooks has no name of
+# its own and starts as the main checkout, after `ddev stop --unlist` on its database.
+# Names it like the pre-start hook and stops this start: DDEV has already read the old name.
+# By hand (sh .ddev/worktree/check) it only names the worktree.
+# DDEV_WORKTREE_NO_HINT=1 turns off the hint about missing Worktrunk hooks.
+set -u
+
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) wt=git-wt; config=${APPDATA:-}/worktrunk/config.toml ;;
+    *) wt=wt; config=${XDG_CONFIG_HOME:-$HOME/.config}/worktrunk/config.toml ;;
+esac
+config=${WORKTRUNK_CONFIG_PATH:-$config}
+local=.ddev/config.local.yaml
+
+hooks_hint() {
+    if [ -z "${DDEV_WORKTREE_NO_HINT:-}" ] && command -v "$wt" >/dev/null &&
+        ! grep -qsxF '# >>> ddev-worktree >>>' "$config"; then
+        echo "Worktrunk hooks for DDEV worktrees missing, once per developer: sh .ddev/worktree/install-worktrunk" >&2
+    fi
+}
+
+# name: of a DDEV config file, without quotes and comment
+name_in() {
+    sed -n 's/^name: *//p' "$1" 2>/dev/null | sed 's/ *#.*//' | tr -d "\"'"
+}
+
+# Absolute paths: from a subdirectory git prints one of them relative
+abs() {
+    (cd "$1" 2>/dev/null && pwd -P)
+}
+if [ "$(abs "$(git rev-parse --git-dir 2>/dev/null)")" = "$(abs "$(git rev-parse --git-common-dir 2>/dev/null)")" ]; then
+    # main checkout (also no git, a submodule)
+    hooks_hint
+    exit 0
+fi
+
+main=$(name_in .ddev/config.yaml)
+own=$(name_in "$local")
+starting=${DDEV_SITENAME:-${own:-$main}}
+if [ -z "$main" ] || [ "$starting" != "$main" ]; then
+    exit 0
+fi
+
+# Would start as the main checkout
+if [ -f "$local" ]; then
+    # pre-start keeps an existing file
+    message="$local has no name: of its own – add one (e.g. name: $main-<ticket>) or remove the file, then ddev start"
+elif sh .ddev/worktree/pre-start; then
+    if [ -z "$(name_in "$local")" ]; then
+        # pre-start does nothing here (e.g. the DDEV project is in a subdirectory of the repository)
+        echo "This worktree starts as DDEV project $main, like the main checkout: name it in $local" >&2
+        exit 0
+    fi
+    # Like the copy hook: after pre-start, so a copied config.local.yaml can't replace the name
+    if [ -f .worktreeinclude ] && command -v "$wt" >/dev/null; then
+        "$wt" step copy-ignored --require-include
+    fi
+    message="This worktree had no DDEV name of its own, set now – run ddev start again."
+else
+    message="Name the worktree in $local (name: $main-<ticket>) or rename its branch, then ddev start"
+fi
+
+# A failed hook doesn't stop ddev start (fail_on_hook_fail is project-wide), so stop the ddev process running this
+# hook. It is the parent (DDEV runs `bash -c` and bash execs this single command), or a few levels up.
+ddev_pid=
+if [ -n "${DDEV_SITENAME:-}" ]; then
+    pid=$PPID
+    for _ in 1 2 3; do
+        [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || break
+        if [ "$(ps -o comm= -p "$pid" 2>/dev/null | sed 's|.*/||')" = ddev ]; then
+            ddev_pid=$pid
+            break
+        fi
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    done
+fi
+
+echo "$message" >&2
+hooks_hint
+if [ -n "$ddev_pid" ]; then
+    echo "ddev start stopped, nothing started." >&2
+    # ddev relays the hook's output: let it print before the kill, and exit after
+    sleep 1
+    kill "$ddev_pid"
+    sleep 1
+elif [ -n "${DDEV_SITENAME:-}" ]; then
+    echo "Could not stop ddev start. If DDEV doesn't refuse it now, it goes on as $main – stop it at once: ddev stop $main" >&2
+fi
+exit 1

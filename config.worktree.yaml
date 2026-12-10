@@ -1,0 +1,5 @@
+#ddev-generated
+# DDEV add-on ddev-worktree: stops a worktree from starting under the main checkout's name, see .ddev/worktree/check
+hooks:
+  pre-start:
+    - exec-host: sh .ddev/worktree/check

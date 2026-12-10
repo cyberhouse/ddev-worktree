@@ -11,6 +11,7 @@ host of the main checkout under its own TLD: `shop.ddev.site` becomes `shop.proj
 | `worktree/pre-remove` | `ddev delete -Oy` before the worktree is removed, only for a name written by `pre-start` |
 | `worktree/worktrunk.toml` | Worktrunk hooks that run the main checkout's `.ddev/worktree/` scripts, plus `wt step copy-ignored` and opening the worktree in your editor ([IDE terminal](#from-the-terminal-of-an-ide-eg-cursor)) |
 | `worktree/install-worktrunk` | writes `worktrunk.toml` as marked block into your Worktrunk user config |
+| `worktree/check`, `config.worktree.yaml` | DDEV `pre-start` hook: a worktree without its own name gets it on its first `ddev start`, which then stops ([without the hooks](#without-the-worktrunk-hooks)); in the main checkout a hint when Worktrunk is installed but the hooks are not (off with `DDEV_WORKTREE_NO_HINT=1`) |
 
 ## Requirements
 
@@ -19,8 +20,8 @@ host of the main checkout under its own TLD: `shop.ddev.site` becomes `shop.proj
 it is `git-wt` (`wt` is Windows Terminal). The add-on doesn't install it, `ddev add-on get` only warns if it's
 missing.
 - Optional, for [Claude Code](https://docs.anthropic.com/en/docs/claude-code): Worktrunk's plugin, `wt config plugins claude install`.
-Without it `claude --worktree` bypasses Worktrunk and none of the hooks run: no own DDEV name, no `ddev delete`
-on removal.
+Without it `claude --worktree` bypasses Worktrunk and none of the hooks run: the worktree gets its DDEV name only on
+its first `ddev start` ([without the hooks](#without-the-worktrunk-hooks)), its DDEV project stays on removal.
 
 ## Installation / update
 
@@ -94,7 +95,7 @@ younger than a day, `--min-age=0s` includes them.
 - `wt remove` deletes the database **without a snapshot**. To keep it: `ddev export-db --file=../proj-5.sql.gz` first.
 - Claude Code with the plugin: `claude --worktree PROJ-5` creates and removes the worktree via `wt`, with its DDEV
 project. Worktrees of Claude Code subagents stay, remove them later with `wt remove` or `wt step prune`.
-- Created another way (IDE, `git worktree add`): run `wt hook pre-start` in it, then `ddev start`.
+- Created another way (IDE, `git worktree add`): `ddev start` names it and stops, start again ([without the hooks](#without-the-worktrunk-hooks)).
 - Worktree of an add-on version before the own TLD (`config.local.yaml` without `project_tld:`): run
 `wt hook pre-start` in it, then `ddev restart`. Name and database stay.
 - Other containers (Node, Gotenberg) reach every host of `additional_hostnames` through the router, wildcard entries
@@ -103,6 +104,34 @@ like `*.shop` they don't resolve: `external_links: ["ddev-router:de.shop.${DDEV_
 `ddev delete -Oy myproject-proj-5` and `git worktree prune`. A stopped leftover may be missing in `ddev list`,
 its database still shows up in `docker volume ls`.
 - Don't run `ddev config` in a worktree, it removes `name:` from the committed `.ddev/config.yaml`.
+
+### Without the Worktrunk hooks
+
+The hooks live in each developer's Worktrunk config, not in the project. A worktree created without them (hooks not
+installed, `git worktree add`, IDE, `claude --worktree` without the plugin) has no `.ddev/config.local.yaml`, its
+DDEV name would be the main checkout's. `check` (DDEV `pre-start`) catches that:
+
+- `ddev start` writes the worktree's name (and copies `.worktreeinclude` if `wt` is installed) and stops: run
+`ddev start` again. `ddev start --all` or with several projects stops there too, start the rest again.
+- Main checkout running: DDEV refuses before any hook, "a project (web container) in running state already exists for
+myproject". Name the worktree by hand, `sh .ddev/worktree/check` in it, then `ddev start`.
+- Never follow DDEV's advice `ddev stop --unlist myproject` in a worktree without its own name: the worktree would
+start on the main checkout's database. Once `check` has named it, the advice is harmless.
+- `config.local.yaml` of your own without `name:`: `check` stops the start, add `name: myproject-proj-5` (or remove
+the file).
+- Only before any hook: `ddev start --reset-database`, `ddev stop --remove-data` and `ddev delete` in a worktree
+without its own name act on the main checkout's project and database. Name it first.
+- Only on branches with `check` (add-on v0.5.0 or later): the DDEV hook comes from the worktree's own branch, unlike the
+Worktrunk hooks. On an older branch run `sh <main checkout>/.ddev/worktree/pre-start` in the worktree before `ddev start` (works
+without the Worktrunk hooks, unlike `wt hook pre-start`), or merge/rebase.
+- Windows (untested): `check` names the worktree, but Git Bash's `ps` has no `-o`, so it can't stop the start. If DDEV doesn't refuse it, it goes on
+under the main checkout's name, including the project's own post-start hooks: stop it with `ddev stop myproject`,
+then `ddev start`. Name the worktree by hand first (`sh .ddev/worktree/check`) to avoid that.
+- A worktree already running under the main checkout's name: `ddev restart` names it and stops; the next start gets a
+new, empty database under the new name.
+- DDEV project in a subdirectory of the repository: not supported, the worktree keeps the main checkout's name,
+`check` only warns.
+- Removed without the hooks, the DDEV project stays: see [removed another way](#from-a-terminal).
 
 ### From the terminal of an IDE (e.g. Cursor)
 

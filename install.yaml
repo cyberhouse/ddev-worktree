@@ -1,6 +1,8 @@
 name: worktree
 
 project_files:
+  - config.worktree.yaml
+  - worktree/check
   - worktree/pre-start
   - worktree/pre-remove
   - worktree/worktrunk.toml

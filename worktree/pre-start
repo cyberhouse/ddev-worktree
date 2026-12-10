@@ -1,7 +1,7 @@
 #!/bin/sh
 #ddev-generated
 # Worktrunk pre-start: gives a new worktree its own DDEV project in .ddev/config.local.yaml.
-# Worktree created without wt: run `wt hook pre-start` in it.
+# Worktree created without wt: the first ddev start runs it (check).
 # Name: project + ticket of the branch (feature/PROJ-5-x → myproject-proj-5),
 # without a ticket project + branch.
 # TLD: the rest of the name in front of the project's TLD (proj-5.dev.example.com), so the worktree serves
